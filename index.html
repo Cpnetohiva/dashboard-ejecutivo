@@ -1208,36 +1208,41 @@ function dedCalcular(D,filtros,hoy){
   r.flujo=A.compararConFlujo(r.dineroEntregado,dedSalidasFlujo(d.pagos,rango.desde,rango.hasta),A.ivaPagosPeriodo(d.pagos,rango.desde,rango.hasta));
   return r;
 }
-// v2: Se cobró / Se pagó material / Se pagaron gastos / Dinero disponible (efectivo y bancos), con el motor común
-// (EVE_ANTICIPOS.calcularDondeEstaElDinero) sobre los movimientos de EVE_FLUJO.construirMovimientosFlujo, igual que EVE Control.
+// v3: Dinero al inicio + Se cobró − Se pagó material − Se pagaron gastos ± Otros = Dinero disponible al cierre (efectivo y bancos), con el
+// motor común (EVE_ANTICIPOS.calcularDondeEstaElDinero) sobre los movimientos de EVE_FLUJO.construirMovimientosFlujo, igual que EVE Control.
+// La comprobación es contra el acumulado del Flujo al cierre (EVE_FLUJO.calcularAcumuladoAlCierre).
 function dedV2(D,rango){
   const A=window.EVE_ANTICIPOS, F=window.EVE_FLUJO, d=dedDatos(D);
   if(!F) return null;
   const movs=F.construirMovimientosFlujo({cobros:D.cobros||[],pagos:d.pagos,gastos:D.gastos||[],movimientosManuales:D.flujo||[],cuentasPorCobrar:D.cxc||[],ventas:D.ventas||[],recibosPago:d.recibos});
   const v=A.calcularDondeEstaElDinero(rango.desde,rango.hasta,{movimientosFlujo:movs,recibos:d.recibos,pagos:d.pagos,proveedores:d.proveedores});
-  const en=movs.filter(m=>(!rango.desde||m.fecha>=rango.desde)&&(!rango.hasta||m.fecha<=rango.hasta));
-  v.flujo=A.compararDisponibleConFlujo(v.disponible.total,F.calcularTotalesFlujo(en).neto);
+  v.flujo=A.compararDisponibleConFlujo(v.disponible.total,F.calcularAcumuladoAlCierre(movs,rango.hasta),rango.hasta||(typeof HOY!=='undefined'?HOY:''));
   return v;
 }
 function dedV2Html(v,m2,fd){
   if(!v) return '<div class="warnbar">No se cargó el Flujo de EVE Control (../eve-control-v2/js/flujo.js): no se puede mostrar cobrado, gastos ni disponible.</div>';
   const tabla=(cab,filas,pie)=>`<table><thead><tr>${cab.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${filas.length?filas.map(f=>`<tr>${f.map(x=>`<td>${esc(x)}</td>`).join('')}</tr>`).join(''):`<tr><td colspan="${cab.length}">Sin movimientos en el periodo</td></tr>`}</tbody>${pie?`<tfoot><tr style="font-weight:700">${pie.map(x=>`<td>${esc(x)}</td>`).join('')}</tr></tfoot>`:''}</table>`;
   const det={
+    inicio:tabla(['Caja','Importe'],[['Efectivo',m2(v.inicio.efectivo)],['Bancos',m2(v.inicio.bancos)]],['Total',m2(v.inicio.total)])+`<p style="color:var(--mut);font-size:13px">Acumulado del Flujo de efectivo desde el ${fd(window.EVE_FLUJO.FLUJO_FECHA_INICIO)}${v.fechaInicio?` hasta el ${fd(v.fechaInicio)}`:''}, con el saldo inicial y todos los movimientos.</p>`,
     cobrado:tabla(['Fecha','Cliente','Forma de pago','Dinero recibido'],v.cobrado.detalle.map(c=>[fd(c.fecha),c.cliente,c.formaPago,m2(c.importe)]),['Total','','',m2(v.cobrado.total)]),
     material:tabla(['Proveedor','Pago tickets','Quedó de anticipo','Dinero entregado','Uso de anticipo (sin dinero nuevo)'],v.material.detalle.map(p=>[p.proveedor,m2(p.pagoTickets),m2(p.quedoAnticipo),m2(p.dineroEntregado),m2(p.usoAnticipo)]),['Total','','',m2(v.material.total),m2(v.material.usoAnticipo)])+'<p style="color:var(--mut);font-size:13px">Dinero entregado = Pago tickets + Quedó de anticipo. El Uso de anticipo (sin dinero nuevo) es informativo y no suma.</p>',
     gastos:tabla(['Fecha','Concepto','Beneficiario','Forma de pago','Importe'],v.gastos.detalle.map(g=>[fd(g.fecha),g.concepto,g.beneficiario,g.formaPago,m2(g.importe)]),['Total','','','',m2(v.gastos.total)]),
-    otros:tabla(['Fecha','Tipo','Concepto','Importe'],v.otros.detalle.map(o=>[fd(o.fecha),o.tipo,o.concepto,m2(o.importe)]),['Total','','',m2(v.otros.total)])
+    otros:tabla(['Fecha','Tipo','Concepto','Forma de pago','Importe'],v.otros.detalle.map(o=>[fd(o.fecha),o.tipo,o.concepto,o.formaPago||'',m2(o.importe)]),['Total','','','',m2(v.otros.total)])
   };
-  const filas=[['cobrado','Se cobró','Dinero recibido de clientes',v.cobrado],['material','Se pagó material','Dinero entregado a proveedores',v.material],['gastos','Se pagaron gastos','',v.gastos]];
-  if(Math.round(v.otros.total*100)!==0) filas.push(['otros','Otros movimientos','Movimientos manuales del Flujo (sin saldo inicial)',v.otros]);
-  const ren=filas.map(([k,t,s,b])=>`<details class="ded2-${k}" style="border-bottom:1px solid #e3e6eb;padding:10px 0"><summary style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:10px"><span><b style="font-size:17px">${esc(t)}</b>${s?`<br><small style="color:var(--mut)">${esc(s)}</small>`:''}</span><span class="mono" style="font-size:20px;font-weight:700">${m2(b.total)}</span><span class="btn" style="font-size:12px">Ver detalle</span></summary><div style="margin-top:8px">${det[k]}</div></details>`).join('');
+  // [clave, signo, título, subtítulo, bloque]: mismo orden y textos que EVE Control (renglonesPrincipales en js/donde-esta-dinero.js).
+  const filas=[['inicio','','Dinero al inicio del periodo',v.fechaInicio?`al ${fd(v.fechaInicio)}`:'',v.inicio],['cobrado','+','Se cobró','Dinero recibido de clientes',v.cobrado],['material','−','Se pagó material','Dinero entregado a proveedores',v.material],['gastos','−','Se pagaron gastos','',v.gastos]];
+  if(Math.round(v.otros.total*100)!==0) filas.push(['otros',v.otros.total<0?'−':'+','Otros movimientos','Movimientos manuales del Flujo (sin saldo inicial)',v.otros]);
+  const ren=filas.map(([k,sg,t,s,b])=>`<details class="ded2-${k}" style="border-bottom:1px solid #e3e6eb;padding:10px 0"><summary style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:10px"><span>${sg?`<span class="ded2-signo" style="font-size:17px;font-weight:700;margin-right:6px">${sg}</span>`:''}<b style="font-size:17px">${esc(t)}</b>${s?`<br><small style="color:var(--mut)">${esc(s)}</small>`:''}</span><span class="mono" style="font-size:20px;font-weight:700">${m2(b.total)}</span><span class="btn" style="font-size:12px">Ver detalle</span></summary><div style="margin-top:8px">${det[k]}</div></details>`).join('');
   const dsp=v.disponible, neg=x=>x<0?' style="color:var(--bad)"':'';
-  const dispTabla=tabla(['Concepto','Efectivo','Bancos','Total'],filas.map(([k,t,,b])=>[(k==='cobrado'||(k==='otros'&&b.total>=0)?'+ ':'− ')+t,m2(b.efectivo),m2(b.bancos),m2(b.total)]),['= Dinero disponible',m2(dsp.efectivo),m2(dsp.bancos),m2(dsp.total)]);
+  const tituloDisp=v.hasta?`Dinero disponible al ${fd(v.hasta)}`:'Dinero disponible';
+  const dispTabla=tabla(['Concepto','Efectivo','Bancos','Total'],filas.map(([k,sg,t,,b])=>[`${sg} ${t}`.trim(),m2(b.efectivo),m2(b.bancos),m2(b.total)]),[`= ${tituloDisp}`,m2(dsp.efectivo),m2(dsp.bancos),m2(dsp.total)]);
+  const al=v.flujo.fechaCierre?` al ${fd(v.flujo.fechaCierre)}`:'';
   return `<div class="card" id="ded2">${ren}
-  <details class="ded2-disponible" style="padding:10px 0;border-top:2px solid var(--navy)"><summary style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:10px"><b style="font-size:17px">Dinero disponible</b><span class="mono" style="font-size:22px;font-weight:700"${neg(dsp.total)}>${m2(dsp.total)}</span><span class="btn" style="font-size:12px">Ver detalle</span></summary><div style="margin-top:8px">${dispTabla}</div></details>
+  <details class="ded2-disponible" style="padding:10px 0;border-top:2px solid var(--navy)"><summary style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:10px"><span><span class="ded2-signo" style="font-size:17px;font-weight:700;margin-right:6px">=</span><b style="font-size:17px">${esc(tituloDisp)}</b></span><span class="mono" style="font-size:22px;font-weight:700"${neg(dsp.total)}>${m2(dsp.total)}</span><span class="btn" style="font-size:12px">Ver detalle</span></summary><div style="margin-top:8px">${dispTabla}</div></details>
   <div id="ded2Cajas" style="display:flex;gap:24px;font-size:15px"><span${neg(dsp.efectivo)}>Efectivo: ${m2(dsp.efectivo)}</span><span${neg(dsp.bancos)}>Bancos: ${m2(dsp.bancos)}</span></div>
+  <p id="ded2Resultado" style="color:var(--mut);font-size:13px;margin:4px 0">Resultado del periodo: ${m2(v.resultadoPeriodo.total)}</p>
   ${dsp.hayNegativo?'<p id="ded2Nota" style="color:#b26a00;font-weight:600;margin:6px 0">Posible retiro o depósito entre caja y banco no registrado.</p>':''}
-  <p id="ded2Neto" style="font-weight:600;color:${v.flujo.cuadra?'var(--ok)':'var(--bad)'}">Dinero disponible ${m2(dsp.total)}: ${v.flujo.cuadra?`coincide con el neto del Flujo de efectivo (${m2(v.flujo.netoFlujo)}).`:`no coincide con el neto del Flujo de efectivo (${m2(v.flujo.netoFlujo)}). Diferencia: ${m2(v.flujo.diferencia)}.`}</p></div>`;
+  <p id="ded2Neto" style="font-weight:600;color:${v.flujo.cuadra?'var(--ok)':'var(--bad)'}">Dinero disponible ${m2(dsp.total)}: ${v.flujo.cuadra?`coincide con el acumulado del Flujo de efectivo${al} (${m2(v.flujo.acumuladoFlujo)}).`:`no coincide con el acumulado del Flujo de efectivo${al} (${m2(v.flujo.acumuladoFlujo)}). Diferencia: ${m2(v.flujo.diferencia)}.`}</p></div>`;
 }
 function rDondeDinero(){
   const cont=$('p-dinero'); if(!cont) return;
@@ -1262,7 +1267,7 @@ function rDondeDinero(){
     <div style="display:${pers?'block':'none'}"><label style="display:block;font-size:12px;font-weight:700;color:var(--mut);margin-bottom:4px">Desde</label><input type="date" id="dedDesde" value="${esc(DED_FILTROS.desde)}"></div>
     <div style="display:${pers?'block':'none'}"><label style="display:block;font-size:12px;font-weight:700;color:var(--mut);margin-bottom:4px">Hasta</label><input type="date" id="dedHasta" value="${esc(DED_FILTROS.hasta)}"></div>
   </div>
-  <div class="lectura">💵 <b>¿Dónde está el dinero?</b> Del ${fd(r.desde)} al ${fd(r.hasta)} (sin IVA): ${v2?`se cobraron <b>${m2(v2.cobrado.total)}</b>, se pagaron <b>${m2(v2.material.total)}</b> de material y <b>${m2(v2.gastos.total)}</b> de gastos; dinero disponible <b>${m2(v2.disponible.total)}</b>.`:''}</div>
+  <div class="lectura">💵 <b>¿Dónde está el dinero?</b> Del ${fd(r.desde)} al ${fd(r.hasta)} (sin IVA): ${v2?`se cobraron <b>${m2(v2.cobrado.total)}</b>, se pagaron <b>${m2(v2.material.total)}</b> de material y <b>${m2(v2.gastos.total)}</b> de gastos; dinero disponible al cierre <b>${m2(v2.disponible.total)}</b> (al inicio había <b>${m2(v2.inicio.total)}</b>; resultado del periodo <b>${m2(v2.resultadoPeriodo.total)}</b>).`:''}</div>
   ${dedV2Html(v2,m2,fd)}
   <h2>Dinero en manos de proveedores (anticipos)</h2>
   <div class="lectura">Hay <b>${m2(r.anticiposFinal)}</b> entregados a proveedores que todavía no se convierten en material.</div>
