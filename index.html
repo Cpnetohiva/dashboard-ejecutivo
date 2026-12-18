@@ -8,14 +8,14 @@
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
-<!-- Motor de anticipos de EVE Control (el mismo archivo, no una copia) y alias de proveedores de js/config.js: sección Dónde está el dinero -->
-<script src="../eve-control-v2/js/config.js"></script>
-<script src="../eve-control-v2/js/anticipos-proveedor.js"></script>
-<!-- Dónde está el dinero v2: los movimientos del Flujo (cobros agrupados, pagos, gastos y manuales) salen de los MISMOS archivos de EVE Control -->
-<script>window.EVE_MODULES=window.EVE_MODULES||{};</script>
-<script src="../eve-control-v2/js/utils.js"></script>
-<script src="../eve-control-v2/js/cobros-agrupados.js"></script>
-<script src="../eve-control-v2/js/flujo.js"></script>
+<!-- Dónde está el dinero: motor de anticipos, alias de proveedores (config.js) y movimientos del Flujo salen de los MISMOS archivos de
+     EVE Control (no copias). Base: en local (file:) la carpeta hermana ../eve-control-v2/js/; publicado, EVE Control en GitHub Pages.
+     document.write en el head los carga en orden y de forma síncrona, antes del script principal. -->
+<script>
+window.EVE_JS_BASE=location.protocol==='file:'?'../eve-control-v2/js/':'https://cpnetohiva.github.io/eve-control/js/';
+window.EVE_MODULES=window.EVE_MODULES||{};
+['config.js','anticipos-proveedor.js','utils.js','cobros-agrupados.js','flujo.js'].forEach(function(f){document.write('<script src="'+window.EVE_JS_BASE+f+'"><\/script>');});
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <style>
 :root{--navy:#001D3D;--navy2:#003566;--gold:#FFC300;--bg:#F3F5F9;--card:#fff;--txt:#1b2433;--mut:#6b778c;--ok:#1a9a5b;--warn:#e69500;--bad:#d64545;--line:#e3e8f0}
@@ -1220,7 +1220,7 @@ function dedV2(D,rango){
   return v;
 }
 function dedV2Html(v,m2,fd){
-  if(!v) return '<div class="warnbar">No se cargó el Flujo de EVE Control (../eve-control-v2/js/flujo.js): no se puede mostrar cobrado, gastos ni disponible.</div>';
+  if(!v) return '<div class="warnbar">No se cargó el Flujo de EVE Control ('+esc((window.EVE_JS_BASE||'')+'flujo.js')+'): no se puede mostrar cobrado, gastos ni disponible.</div>';
   const tabla=(cab,filas,pie)=>`<table><thead><tr>${cab.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${filas.length?filas.map(f=>`<tr>${f.map(x=>`<td>${esc(x)}</td>`).join('')}</tr>`).join(''):`<tr><td colspan="${cab.length}">Sin movimientos en el periodo</td></tr>`}</tbody>${pie?`<tfoot><tr style="font-weight:700">${pie.map(x=>`<td>${esc(x)}</td>`).join('')}</tr></tfoot>`:''}</table>`;
   const det={
     inicio:tabla(['Caja','Importe'],[['Efectivo',m2(v.inicio.efectivo)],['Bancos',m2(v.inicio.bancos)]],['Total',m2(v.inicio.total)])+`<p style="color:var(--mut);font-size:13px">Acumulado del Flujo de efectivo desde el ${fd(window.EVE_FLUJO.FLUJO_FECHA_INICIO)}${v.fechaInicio?` hasta el ${fd(v.fechaInicio)}`:''}, con el saldo inicial y todos los movimientos.</p>`,
@@ -1246,7 +1246,7 @@ function dedV2Html(v,m2,fd){
 }
 function rDondeDinero(){
   const cont=$('p-dinero'); if(!cont) return;
-  if(!window.EVE_ANTICIPOS){ cont.innerHTML='<div class="warnbar">No se pudo cargar el motor de anticipos de EVE Control (../eve-control-v2/js/anticipos-proveedor.js). Esta sección necesita ese archivo junto al dashboard.</div>'; return; }
+  if(!window.EVE_ANTICIPOS){ cont.innerHTML='<div class="warnbar">No se pudo cargar el motor de anticipos de EVE Control ('+esc((window.EVE_JS_BASE||'')+'anticipos-proveedor.js')+'). Revisa la conexión o que EVE Control esté publicado.</div>'; return; }
   // Sin alguna de sus tres fuentes (permisos) las cifras saldrían incompletas: se avisa en lugar de mostrarlas.
   const faltan=(typeof COL_FALLAS!=='undefined'?COL_FALLAS:[]).filter(c=>['recibos_pago','pagos','proveedores','cobros','gastos','flujo_movimientos'].includes(c));
   if(faltan.length){ cont.innerHTML='<div class="warnbar">Dónde está el dinero necesita leer '+esc(faltan.join(', '))+' y tu usuario no tiene permiso. No se muestran cifras incompletas.</div>'; return; }
