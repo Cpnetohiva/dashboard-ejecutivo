@@ -8,6 +8,14 @@
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+<!-- Motor de anticipos de EVE Control (el mismo archivo, no una copia) y alias de proveedores de js/config.js: sección Dónde está el dinero -->
+<script src="../eve-control-v2/js/config.js"></script>
+<script src="../eve-control-v2/js/anticipos-proveedor.js"></script>
+<!-- Dónde está el dinero v2: los movimientos del Flujo (cobros agrupados, pagos, gastos y manuales) salen de los MISMOS archivos de EVE Control -->
+<script>window.EVE_MODULES=window.EVE_MODULES||{};</script>
+<script src="../eve-control-v2/js/utils.js"></script>
+<script src="../eve-control-v2/js/cobros-agrupados.js"></script>
+<script src="../eve-control-v2/js/flujo.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <style>
 :root{--navy:#001D3D;--navy2:#003566;--gold:#FFC300;--bg:#F3F5F9;--card:#fff;--txt:#1b2433;--mut:#6b778c;--ok:#1a9a5b;--warn:#e69500;--bad:#d64545;--line:#e3e8f0}
@@ -166,6 +174,7 @@ body.sin-periodo #selPeriodo,body.sin-periodo #rangoBox{display:none!important}
   <button data-p="ventas">💰 Ventas</button>
   <button data-p="inventario">📦 Inventario</button>
   <button data-p="cxp">🏭 Por pagar (CxP)</button>
+  <button data-p="dinero">💵 Dónde está el dinero</button>
   <button data-p="cxc">🤝 Por cobrar (CxC)</button>
   <button data-p="pe">⚖️ Punto de equilibrio</button>
 </nav>
@@ -182,6 +191,7 @@ body.sin-periodo #selPeriodo,body.sin-periodo #rangoBox{display:none!important}
   <section class="panel" id="p-ventas"></section>
   <section class="panel" id="p-inventario"></section>
   <section class="panel" id="p-cxp"></section>
+  <section class="panel" id="p-dinero"></section>
   <section class="panel" id="p-cxc"></section>
   <section class="panel" id="p-pe"></section>
 </main>
@@ -205,7 +215,7 @@ const COLS = {
   destaraje:'destaraje', cxp:'cuentas_por_pagar', ventas:'ventas',
   cxc:'cuentas_por_cobrar', cobros:'cobros', pagos:'pagos', gastos:'gastos',
   invIni:'inventario_inicial', inv:'inventario', prod:'control_produccion', precios:'precios', flujo:'flujo_movimientos',
-  proveedores:'proveedores', clientes:'clientes'
+  proveedores:'proveedores', clientes:'clientes', recibos:'recibos_pago'
 };
 const UNIDAD_PZ = /^(CAJA|TAMBO)/i;           // productos que se venden por pieza
 const SUFIJO_USUARIO = '@everplastic.local';
@@ -286,7 +296,19 @@ let DB = null, DEMO = false, db = null, auth = null, charts = {};
 let PER = {desde:'',hasta:'',label:''};
 const HOY = iso(new Date());
 
-function grp(arr, keyF, valF){            // agrupa y suma varios campos
+// Ventas netas: descuento vigente (venta.descuentos no revertidos) de la partida `i` de la venta, y subtotal de la línea restándolo.
+// Se atribuye al mes de la FECHA DE LA VENTA y a la partida indicada (lineaIndex; sin él, la primera línea del mismo material).
+function descuentoLineaVenta(v,i){
+  const lineas=(v&&v.lineas)||[];
+  return (v&&Array.isArray(v.descuentos)?v.descuentos:[]).filter(d=>d&&d.revertido!==true).reduce((s,d)=>{
+    const destino=Number.isInteger(d.lineaIndex)?d.lineaIndex:lineas.findIndex(l=>l&&l.material===d.material);
+    return destino===i?s+num(d.monto):s;
+  },0);
+}
+function subNetoLineaVenta(v,l,i){
+  return (l.subtotal!=null?num(l.subtotal):num(l.cantidad)*num(l.precioUnitario))-descuentoLineaVenta(v,i);
+}
+function grp(arr, keyF, valF){           // agrupa y suma varios campos
   const m = {};
   arr.forEach(x=>{ const k=keyF(x); if(!k) return; const v=valF(x); const o=m[k]||(m[k]={}); for(const f in v) o[f]=(o[f]||0)+v[f]; });
   return m;
@@ -477,7 +499,8 @@ function calc(){
   new Set(Object.keys(R.kgBasculaMat).concat(Object.keys(R.kgCxpMat))).forEach(m=>{ R.kgSinCxpMat[m]=(R.kgBasculaMat[m]?R.kgBasculaMat[m].kg:0)-(R.kgCxpMat[m]?R.kgCxpMat[m].kg:0); });
   R.kgSinCxp=sum(Object.values(R.kgSinCxpMat),x=>x);
   // --- Ventas del periodo (por línea)
-  const lin=[]; D.ventas.filter(v=>inP(v.fecha)).forEach(v=>(v.lineas||[]).forEach(l=>lin.push({...l,cliente:v.cliente,fecha:v.fecha})));
+  // Ventas NETAS: el subtotal de cada línea ya resta los descuentos no revertidos de su partida, atribuidos al mes de la venta.
+  const lin=[]; D.ventas.filter(v=>inP(v.fecha)).forEach(v=>(v.lineas||[]).forEach((l,i)=>lin.push({...l,...(descuentoLineaVenta(v,i)>0?{subtotal:subNetoLineaVenta(v,l,i)}:{}),cliente:v.cliente,fecha:v.fecha})));
   R.ventasLin=lin;
   R.ventas=grp(lin,l=>normMat(l.material),l=>({cant:num(l.cantidad),monto:l.subtotal!=null?num(l.subtotal):num(l.cantidad)*num(l.precioUnitario)}));
   R.ventasUnidad={}; lin.forEach(l=>R.ventasUnidad[normMat(l.material)]=l.unidad||(UNIDAD_PZ.test(l.material)?'PZ':'KG'));
@@ -571,7 +594,7 @@ function calc(){
   // --- Tendencia mensual (últimos 6 meses)
   const meses=[]; const t=new Date(); for(let i=5;i>=0;i--){const d=new Date(t.getFullYear(),t.getMonth()-i,1); meses.push(iso(d).slice(0,7));}
   R.meses=meses;
-  R.serieVentas=meses.map(k=>sum(D.ventas.filter(v=>String(v.fecha).slice(0,7)===k),v=>sum(v.lineas||[],l=>l.subtotal!=null?num(l.subtotal):num(l.cantidad)*num(l.precioUnitario))));
+  R.serieVentas=meses.map(k=>sum(D.ventas.filter(v=>String(v.fecha).slice(0,7)===k),v=>sum((v.lineas||[]).map((l,i)=>subNetoLineaVenta(v,l,i)),x=>x)));
   R.serieCompras=meses.map(k=>sum(cxpCompras.filter(c=>String(c.fechaTicket).slice(0,7)===k),c=>num(c.total)));
   // --- Punto de equilibrio
   const fijo=g=>/fij/i.test(String(g.clasificacion||g.tipo||g.tipoCosto||g.categoriaCosto||''));
@@ -721,8 +744,22 @@ function abonosCxcAl(c,C){
   if(dia10(c.fechaVenta||c.fecha)>C) return [];
   return (c.abonos||[]).filter(a=>dia10(a.fecha)<=C);
 }
+// Descuentos de venta (ventas.descuentos) que bajaron el saldo de la cuenta y siguen vigentes al corte C: ya aplicados (fecha <= C) y no
+// revertidos a esa fecha. NO son cobros: no entran a "Cobrado" ni al flujo; solo bajan el saldo de CxC (en base sin IVA, como los abonos).
+function ventaDeCuentaCxc(c){
+  const f=ventaDeCuentaCxc;
+  if(!f._idx||f._src!==DB.ventas){ f._src=DB.ventas; f._idx=new Map((DB.ventas||[]).map(v=>[v.id,v])); }
+  return f._idx.get(c.ventaId);
+}
+function descuentosCxcAl(c,C){
+  if(dia10(c.fechaVenta||c.fecha)>C) return [];
+  const v=ventaDeCuentaCxc(c);
+  const dentro=(v&&Array.isArray(v.descuentos)?v.descuentos:[]).filter(d=>d&&dia10(d.fecha)<=C&&d.revertido!==true);
+  return dentro.map(d=>{ const ap=(d.aplicaciones||[]).find(a=>a.cxcId===c.id); return ap?{...d,montoCuenta:num(ap.monto)}:null; }).filter(Boolean);
+}
+function descuentosCxcMonto(c,C){ return sum(descuentosCxcAl(c,C),d=>baseCxc(d.montoCuenta,c)); }
 function cxcAlCorteDet(C){
-  const filas=(DB.cxc||[]).filter(c=>dia10(c.fechaVenta||c.fecha)<=C).map(c=>({c,saldo:subtotalCxc(c)-sum(abonosCxcAl(c,C),a=>baseCxc(a.monto,c))}));
+  const filas=(DB.cxc||[]).filter(c=>dia10(c.fechaVenta||c.fecha)<=C).map(c=>({c,saldo:subtotalCxc(c)-sum(abonosCxcAl(c,C),a=>baseCxc(a.monto,c))-descuentosCxcMonto(c,C)}));
   return {filas, todo:sum(filas,f=>f.saldo), total:sum(filas.filter(f=>f.saldo>0.01),f=>f.saldo)};
 }
 function saldoCxcAlCorte(C){ return cxcAlCorteDet(C).total; }
@@ -733,7 +770,8 @@ function puenteCxCMes(desde,hasta){
   const ini=diaAnterior(desde), Di=cxcAlCorteDet(ini), Df=cxcAlCorteDet(hasta), cuentas=DB.cxc||[];
   const gen=sum(cuentas.filter(c=>{ const f=dia10(c.fechaVenta||c.fecha); return f>=desde&&f<=hasta; }),subtotalCxc);
   const ab=sum(cuentas,c=>{ const aIni=new Set(abonosCxcAl(c,ini)); return sum(abonosCxcAl(c,hasta).filter(a=>!aIni.has(a)),a=>baseCxc(a.monto,c)); });
-  return {final:Df.todo, calculado:Di.todo+gen-ab};
+  const desc=sum(cuentas,c=>descuentosCxcMonto(c,hasta)-descuentosCxcMonto(c,ini));
+  return {final:Df.todo, calculado:Di.todo+gen-ab-desc};
 }
 function autopruebaCxC(){
   if(!R||!DB||!DB.cxc) return;
@@ -762,13 +800,18 @@ function rmBloqueCxC(desde,hasta,Rm){
     const aIni=new Set(abonosCxcAl(c,ini)), aFin=abonosCxcAl(c,hasta);
     aFin.forEach(a=>{ if(aIni.has(a)) return; if(/saldo a favor/i.test(String(a.referencia||''))) cobSaf+=baseCxc(a.monto,c); else cobEf+=baseCxc(a.monto,c); });
   });
-  const final=Df.todo, calculado=Di.todo+generado-cobEf-cobSaf;
+  // Descuentos de venta aplicados en el mes (vigentes al corte): bajan el saldo sin ser cobro. Los de ventas del mes restan de lo generado
+  // para compararlo con las ventas netas del tablero.
+  const descMes=sum(cuentas,c=>descuentosCxcMonto(c,hasta)-descuentosCxcMonto(c,ini));
+  const descDeVentasMes=sum(delMes,c=>descuentosCxcMonto(c,'9999-12-31'));
+  const final=Df.todo, calculado=Di.todo+generado-cobEf-cobSaf-descMes;
   // Cobros del mes ligados a una cuenta (cxcId) y no revertidos, en base sin IVA: deben coincidir con los abonos en efectivo.
   const cxcPorIdM={}; cuentas.forEach(c=>cxcPorIdM[c.id]=c);
   const cobLig=sum((DB.cobros||[]).filter(k=>!k.revertido&&k.cxcId&&dia10(k.fecha)>=desde&&dia10(k.fecha)<=hasta),k=>baseCxc(k.pagado,cxcPorIdM[k.cxcId]));
   const avisos=[];
   if(Math.abs(calculado-final)>0.5) avisos.push(`El puente no cuadra por ${rmM(calculado-final)}: revisa cuentas con fechas o abonos incompletos.`);
-  if(Math.abs(generado-Rm.ventasMonto)>0.5) avisos.push(`Lo generado en el mes (${rmM(generado)}) no coincide con las ventas del tablero (${rmM(Rm.ventasMonto)}); diferencia ${rmM(generado-Rm.ventasMonto)}.`);
+  const generadoNeto=generado-descDeVentasMes;
+  if(Math.abs(generadoNeto-Rm.ventasMonto)>0.5) avisos.push(`Lo generado en el mes (${rmM(generadoNeto)}) no coincide con las ventas del tablero (${rmM(Rm.ventasMonto)}); diferencia ${rmM(generadoNeto-Rm.ventasMonto)}.`);
   if(Math.abs(cobEf-cobLig)>0.5) avisos.push(`Los abonos en efectivo del mes (${rmM(cobEf)}) no coinciden con los cobros ligados por cxcId (${rmM(cobLig)}); diferencia ${rmM(cobEf-cobLig)}.`);
   if(Math.abs(Df.todo-Df.total)>0.5) avisos.push(`El saldo final incluye ${rmM(Df.todo-Df.total)} de cuentas con saldo negativo o menor a un centavo; el top las deja fuera.`);
   avisos.forEach(a=>{ if(/no coincid|no cuadra/.test(a)) console.warn('Reporte mensual CxC: '+a); });
@@ -793,7 +836,7 @@ function rmBloqueCxC(desde,hasta,Rm){
     <tr><td>Saldo inicial (al ${fdate(ini)})</td><td class="n">${rmM(Di.todo)}</td></tr>
     <tr><td>+ Generado en el mes (ventas)</td><td class="n">${rmM(generado)}</td></tr>
     <tr><td>− Cobrado en el mes en efectivo</td><td class="n">${rmM(-cobEf)}</td></tr>
-    <tr><td>− Cobrado en el mes con saldo a favor aplicado</td><td class="n">${rmM(-cobSaf)}</td></tr>
+    <tr><td>− Cobrado en el mes con saldo a favor aplicado</td><td class="n">${rmM(-cobSaf)}</td></tr>${Math.abs(descMes)>0.005?`<tr><td>− Descuentos aplicados en el mes (no son cobro)</td><td class="n">${rmM(-descMes)}</td></tr>`:''}
     <tr class="tot"><td>= Saldo final (al ${fdate(hasta)})</td><td class="n">${rmM(final)}</td></tr></tbody></table></div>
   <div class="card" style="margin-bottom:14px"><h3>Top de clientes por saldo al ${fdate(hasta)}</h3><table><thead><tr><th>Cliente</th><th class="n">Saldo</th><th class="n">% del total</th></tr></thead><tbody>
     ${filasTop||'<tr><td colspan="3" class="note">Sin saldos pendientes al corte</td></tr>'}
@@ -908,6 +951,7 @@ function renderAll(){
   calcPeriodo(); R=calc();
   rMateriales(); rVentas(); if(MOSTRAR_INVENTARIO) rInventario(); rCxP(); rCxC(); if(MOSTRAR_PUNTO_EQUILIBRIO) rPE();
   try{ rReporteMensual(); }catch(e){ const c=$('rmCuerpo'); if(c) c.innerHTML='<div class="warnbar">No se pudo armar el reporte mensual: '+esc(e.message)+'</div>'; }
+  try{ rDondeDinero(); }catch(e){ const c=$('p-dinero'); if(c) c.innerHTML='<div class="warnbar">No se pudo armar Dónde está el dinero: '+esc(e.message)+'</div>'; }
 }
 
 // Conciliación contra los módulos: window.DIAG() en la consola. No toca la interfaz.
@@ -1138,10 +1182,106 @@ function rPE(){
     options:{responsive:true,maintainAspectRatio:false,plugins:{tooltip:{callbacks:{label:c=>c.dataset.label+': '+fmt$(c.raw)}}},scales:{y:{ticks:{callback:v=>fmt$(v)}}}}});
 }
 
+/* ---------- DÓNDE ESTÁ EL DINERO ----------
+   Mismo reporte que EVE Control › Finanzas › ¿Dónde está el dinero?. Las cifras salen del MISMO archivo del motor
+   (../eve-control-v2/js/anticipos-proveedor.js, window.EVE_ANTICIPOS; incluido, no copiado) con los alias de proveedor de
+   ../eve-control-v2/js/config.js, así que son idénticas a las de EVE Control para el mismo periodo. Tiene su propio selector
+   de periodo (Esta semana por defecto, lunes a domingo) y no usa el interruptor de socios (el dinero entregado es el mismo). */
+let DED_FILTROS={periodo:'semana',desde:'',hasta:''};
+// Copias unificadas igual que EVE Control al cargar (auth.js): alias de proveedor y documentos de proveedor fusionados.
+function dedDatos(D){
+  const U=window.unificarProveedorEnRegistros||(x=>x);
+  const pagos=U((D.pagos||[]).map(p=>({...p})));
+  const recibos=U((D.recibos||[]).map(r=>({...r})));
+  const proveedores=window.fusionarProveedoresDuplicados?window.fusionarProveedoresDuplicados((D.proveedores||[]).map(p=>({...p}))):(D.proveedores||[]);
+  return {pagos,recibos,proveedores};
+}
+// Salidas a proveedores del Flujo en el rango, con el criterio de R.pagado (sin IVA; el anticipo cuenta completo), en centavos.
+function dedSalidasFlujo(pagos,desde,hasta){
+  const en=f=>{f=String(f||'').slice(0,10);return (!desde||f>=desde)&&(!hasta||f<=hasta);};
+  return pagos.filter(p=>!p.revertido&&en(p.fecha)).reduce((t,p)=>t+Math.round((num(p.pagado??p.monto??p.total)-(p.origen==='anticipo'?0:num(p.iva||0)))*100),0)/100;
+}
+function dedCalcular(D,filtros,hoy){
+  const A=window.EVE_ANTICIPOS, d=dedDatos(D);
+  const rango=A.rangoPeriodo(filtros.periodo,hoy,filtros.desde,filtros.hasta);
+  const r=A.dondeEstaElDinero({recibos:d.recibos,pagos:d.pagos,proveedores:d.proveedores,desde:rango.desde,hasta:rango.hasta,hoy});
+  r.flujo=A.compararConFlujo(r.dineroEntregado,dedSalidasFlujo(d.pagos,rango.desde,rango.hasta),A.ivaPagosPeriodo(d.pagos,rango.desde,rango.hasta));
+  return r;
+}
+// v2: Se cobró / Se pagó material / Se pagaron gastos / Dinero disponible (efectivo y bancos), con el motor común
+// (EVE_ANTICIPOS.calcularDondeEstaElDinero) sobre los movimientos de EVE_FLUJO.construirMovimientosFlujo, igual que EVE Control.
+function dedV2(D,rango){
+  const A=window.EVE_ANTICIPOS, F=window.EVE_FLUJO, d=dedDatos(D);
+  if(!F) return null;
+  const movs=F.construirMovimientosFlujo({cobros:D.cobros||[],pagos:d.pagos,gastos:D.gastos||[],movimientosManuales:D.flujo||[],cuentasPorCobrar:D.cxc||[],ventas:D.ventas||[],recibosPago:d.recibos});
+  const v=A.calcularDondeEstaElDinero(rango.desde,rango.hasta,{movimientosFlujo:movs,recibos:d.recibos,pagos:d.pagos,proveedores:d.proveedores});
+  const en=movs.filter(m=>(!rango.desde||m.fecha>=rango.desde)&&(!rango.hasta||m.fecha<=rango.hasta));
+  v.flujo=A.compararDisponibleConFlujo(v.disponible.total,F.calcularTotalesFlujo(en).neto);
+  return v;
+}
+function dedV2Html(v,m2,fd){
+  if(!v) return '<div class="warnbar">No se cargó el Flujo de EVE Control (../eve-control-v2/js/flujo.js): no se puede mostrar cobrado, gastos ni disponible.</div>';
+  const tabla=(cab,filas,pie)=>`<table><thead><tr>${cab.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${filas.length?filas.map(f=>`<tr>${f.map(x=>`<td>${esc(x)}</td>`).join('')}</tr>`).join(''):`<tr><td colspan="${cab.length}">Sin movimientos en el periodo</td></tr>`}</tbody>${pie?`<tfoot><tr style="font-weight:700">${pie.map(x=>`<td>${esc(x)}</td>`).join('')}</tr></tfoot>`:''}</table>`;
+  const det={
+    cobrado:tabla(['Fecha','Cliente','Forma de pago','Dinero recibido'],v.cobrado.detalle.map(c=>[fd(c.fecha),c.cliente,c.formaPago,m2(c.importe)]),['Total','','',m2(v.cobrado.total)]),
+    material:tabla(['Proveedor','Pago tickets','Quedó de anticipo','Dinero entregado','Uso de anticipo (sin dinero nuevo)'],v.material.detalle.map(p=>[p.proveedor,m2(p.pagoTickets),m2(p.quedoAnticipo),m2(p.dineroEntregado),m2(p.usoAnticipo)]),['Total','','',m2(v.material.total),m2(v.material.usoAnticipo)])+'<p style="color:var(--mut);font-size:13px">Dinero entregado = Pago tickets + Quedó de anticipo. El Uso de anticipo (sin dinero nuevo) es informativo y no suma.</p>',
+    gastos:tabla(['Fecha','Concepto','Beneficiario','Forma de pago','Importe'],v.gastos.detalle.map(g=>[fd(g.fecha),g.concepto,g.beneficiario,g.formaPago,m2(g.importe)]),['Total','','','',m2(v.gastos.total)]),
+    otros:tabla(['Fecha','Tipo','Concepto','Importe'],v.otros.detalle.map(o=>[fd(o.fecha),o.tipo,o.concepto,m2(o.importe)]),['Total','','',m2(v.otros.total)])
+  };
+  const filas=[['cobrado','Se cobró','Dinero recibido de clientes',v.cobrado],['material','Se pagó material','Dinero entregado a proveedores',v.material],['gastos','Se pagaron gastos','',v.gastos]];
+  if(Math.round(v.otros.total*100)!==0) filas.push(['otros','Otros movimientos','Movimientos manuales del Flujo (sin saldo inicial)',v.otros]);
+  const ren=filas.map(([k,t,s,b])=>`<details class="ded2-${k}" style="border-bottom:1px solid #e3e6eb;padding:10px 0"><summary style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:10px"><span><b style="font-size:17px">${esc(t)}</b>${s?`<br><small style="color:var(--mut)">${esc(s)}</small>`:''}</span><span class="mono" style="font-size:20px;font-weight:700">${m2(b.total)}</span><span class="btn" style="font-size:12px">Ver detalle</span></summary><div style="margin-top:8px">${det[k]}</div></details>`).join('');
+  const dsp=v.disponible, neg=x=>x<0?' style="color:var(--bad)"':'';
+  const dispTabla=tabla(['Concepto','Efectivo','Bancos','Total'],filas.map(([k,t,,b])=>[(k==='cobrado'||(k==='otros'&&b.total>=0)?'+ ':'− ')+t,m2(b.efectivo),m2(b.bancos),m2(b.total)]),['= Dinero disponible',m2(dsp.efectivo),m2(dsp.bancos),m2(dsp.total)]);
+  return `<div class="card" id="ded2">${ren}
+  <details class="ded2-disponible" style="padding:10px 0;border-top:2px solid var(--navy)"><summary style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:10px"><b style="font-size:17px">Dinero disponible</b><span class="mono" style="font-size:22px;font-weight:700"${neg(dsp.total)}>${m2(dsp.total)}</span><span class="btn" style="font-size:12px">Ver detalle</span></summary><div style="margin-top:8px">${dispTabla}</div></details>
+  <div id="ded2Cajas" style="display:flex;gap:24px;font-size:15px"><span${neg(dsp.efectivo)}>Efectivo: ${m2(dsp.efectivo)}</span><span${neg(dsp.bancos)}>Bancos: ${m2(dsp.bancos)}</span></div>
+  ${dsp.hayNegativo?'<p id="ded2Nota" style="color:#b26a00;font-weight:600;margin:6px 0">Posible retiro o depósito entre caja y banco no registrado.</p>':''}
+  <p id="ded2Neto" style="font-weight:600;color:${v.flujo.cuadra?'var(--ok)':'var(--bad)'}">Dinero disponible ${m2(dsp.total)}: ${v.flujo.cuadra?`coincide con el neto del Flujo de efectivo (${m2(v.flujo.netoFlujo)}).`:`no coincide con el neto del Flujo de efectivo (${m2(v.flujo.netoFlujo)}). Diferencia: ${m2(v.flujo.diferencia)}.`}</p></div>`;
+}
+function rDondeDinero(){
+  const cont=$('p-dinero'); if(!cont) return;
+  if(!window.EVE_ANTICIPOS){ cont.innerHTML='<div class="warnbar">No se pudo cargar el motor de anticipos de EVE Control (../eve-control-v2/js/anticipos-proveedor.js). Esta sección necesita ese archivo junto al dashboard.</div>'; return; }
+  // Sin alguna de sus tres fuentes (permisos) las cifras saldrían incompletas: se avisa en lugar de mostrarlas.
+  const faltan=(typeof COL_FALLAS!=='undefined'?COL_FALLAS:[]).filter(c=>['recibos_pago','pagos','proveedores','cobros','gastos','flujo_movimientos'].includes(c));
+  if(faltan.length){ cont.innerHTML='<div class="warnbar">Dónde está el dinero necesita leer '+esc(faltan.join(', '))+' y tu usuario no tiene permiso. No se muestran cifras incompletas.</div>'; return; }
+  const A=window.EVE_ANTICIPOS, m2=n=>fmt$2(Number(n)||0), fd=f=>f?f.split('-').reverse().join('/'):'—';
+  const r=dedCalcular(DB,DED_FILTROS,HOY);
+  const v2=dedV2(DB,{desde:r.desde,hasta:r.hasta});
+  const dia=f=>{const x=new Date(f+'T12:00:00Z');x.setUTCDate(x.getUTCDate()-1);return x.toISOString().slice(0,10);};
+  const lineas=[[`Anticipos al inicio${r.desde?` (al ${fd(dia(r.desde))})`:''}`,r.anticiposInicio],['+ Dinero entregado a proveedores',r.dineroEntregado],['− Pago tickets',r.pagoTickets],['− Uso de anticipo (sin dinero nuevo)',r.usoAnticipo]];
+  if(Math.round(r.otrosAnticipos*100)!==0) lineas.push(['+ Anticipos registrados sin recibo',r.otrosAnticipos]);
+  lineas.push([`= Anticipos al final${r.hasta?` (al ${fd(r.hasta)})`:''} · dinero en manos de proveedores`,r.anticiposFinal]);
+  const f=r.flujo, base=`Salidas a proveedores en Flujo (sin IVA) ${m2(f.salidasFlujo)} + IVA de esos pagos ${m2(f.ivaPagos)} = ${m2(f.flujoConIva)}`;
+  const comp=f.cuadra?`${base} = Dinero entregado ${m2(f.dineroEntregado)}. Cuadra.`:`${base}, pero Dinero entregado es ${m2(f.dineroEntregado)}. Diferencia: ${m2(f.diferencia)}.`;
+  const opciones=A.PERIODOS.map(p=>`<option value="${p.valor}"${p.valor===DED_FILTROS.periodo?' selected':''}>${esc(p.etiqueta)}</option>`).join('');
+  const pers=DED_FILTROS.periodo==='personalizado';
+  cont.innerHTML=`
+  <div class="card noprint" style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:14px">
+    <div><label style="display:block;font-size:12px;font-weight:700;color:var(--mut);margin-bottom:4px;text-transform:uppercase">Periodo</label><select id="dedPeriodo">${opciones}</select></div>
+    <div style="display:${pers?'block':'none'}"><label style="display:block;font-size:12px;font-weight:700;color:var(--mut);margin-bottom:4px">Desde</label><input type="date" id="dedDesde" value="${esc(DED_FILTROS.desde)}"></div>
+    <div style="display:${pers?'block':'none'}"><label style="display:block;font-size:12px;font-weight:700;color:var(--mut);margin-bottom:4px">Hasta</label><input type="date" id="dedHasta" value="${esc(DED_FILTROS.hasta)}"></div>
+  </div>
+  <div class="lectura">💵 <b>¿Dónde está el dinero?</b> Del ${fd(r.desde)} al ${fd(r.hasta)} (sin IVA): ${v2?`se cobraron <b>${m2(v2.cobrado.total)}</b>, se pagaron <b>${m2(v2.material.total)}</b> de material y <b>${m2(v2.gastos.total)}</b> de gastos; dinero disponible <b>${m2(v2.disponible.total)}</b>.`:''}</div>
+  ${dedV2Html(v2,m2,fd)}
+  <h2>Dinero en manos de proveedores (anticipos)</h2>
+  <div class="lectura">Hay <b>${m2(r.anticiposFinal)}</b> entregados a proveedores que todavía no se convierten en material.</div>
+  <div class="card"><table id="dedBloque"><tbody>${lineas.map(([e,v],i)=>`<tr${i===lineas.length-1?' style="font-weight:700;border-top:2px solid var(--navy)"':''}><td>${esc(e)}</td><td class="n mono">${m2(v)}</td></tr>`).join('')}</tbody></table>
+  ${r.cuadra?'':`<div class="warnbar">Las cuentas no cierran. Diferencia: ${m2(r.diferencia)}.</div>`}
+  <p id="dedFlujo" style="margin-top:10px;font-weight:600;color:${f.cuadra?'var(--ok)':'var(--bad)'}">Comprobación con Flujo de efectivo: ${esc(comp)}</p></div>
+  <h2>Anticipos vivos por proveedor <small style="font-weight:400;color:#6b778c">(al ${fd(r.corte)})</small></h2>
+  <div class="card"><table id="dedVivos"><thead><tr><th>Proveedor</th><th class="n">Anticipo pendiente</th><th>Anticipo más antiguo sin surtir</th><th class="n">Días</th></tr></thead><tbody>
+  ${r.vivos.length?r.vivos.map(v=>`<tr><td>${esc(v.proveedor)}</td><td class="n mono">${m2(v.pendiente)}</td><td>${fd(v.fechaMasAntigua)}</td><td class="n">${v.dias===null?'—':v.dias}</td></tr>`).join(''):'<tr><td colspan="4">Ningún proveedor tiene anticipo pendiente</td></tr>'}
+  </tbody><tfoot><tr style="font-weight:700"><td>Total</td><td class="n mono">${m2(r.totalVivos)}</td><td></td><td></td></tr></tfoot></table></div>`;
+  $('dedPeriodo').onchange=e=>{DED_FILTROS.periodo=e.target.value;rDondeDinero();};
+  $('dedDesde').onchange=e=>{DED_FILTROS.desde=e.target.value;rDondeDinero();};
+  $('dedHasta').onchange=e=>{DED_FILTROS.hasta=e.target.value;rDondeDinero();};
+}
+
 /* ---------- NAV ---------- */
 function showTab(p){
   if(p==='pe'&&!MOSTRAR_PUNTO_EQUILIBRIO) return; // pestaña oculta: no se puede abrir (clic, atajo o llamada)
-  document.body.classList.toggle('sin-periodo',p==='reporte'); // el selector de periodo no aplica al Reporte mensual
+  document.body.classList.toggle('sin-periodo',p==='reporte'||p==='dinero'); // el selector de periodo no aplica al Reporte mensual ni a Dónde está el dinero (tiene el suyo)
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.p===p));
   document.querySelectorAll('.panel').forEach(s=>s.classList.toggle('on',s.id==='p-'+p));
   Object.values(charts).forEach(c=>c.resize());
